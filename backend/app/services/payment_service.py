@@ -41,10 +41,16 @@ def _online_method(actual: str | None, chosen: str | None) -> str:
 
 # ---------------------------------------------------------------- receipt numbers: R-20261117-0042
 def receipt_no_map(db: Session, txn_ids: list[int]) -> dict[int, str]:
+    if not txn_ids:
+        return {}
+    # numbered within each day; only the days of the asked transactions are read (not the whole table)
     rows = db.execute(text("""
         select txn_id, to_char(paid_at at time zone 'Asia/Kuala_Lumpur', 'YYYYMMDD') as d,
                row_number() over (partition by (paid_at at time zone 'Asia/Kuala_Lumpur')::date order by paid_at, txn_id) as n
-          from transaction""")).all()
+          from transaction
+         where (paid_at at time zone 'Asia/Kuala_Lumpur')::date in
+               (select distinct (paid_at at time zone 'Asia/Kuala_Lumpur')::date from transaction where txn_id = any(:ids))"""),
+        {"ids": list(txn_ids)}).all()
     want = set(txn_ids)
     return {r.txn_id: f"R-{r.d}-{r.n:04d}" for r in rows if r.txn_id in want}
 
@@ -675,15 +681,27 @@ def _orders_of(db: Session, txn_id: int) -> list[Order]:
     return list(db.scalars(q.order_by(Order.created_at)).unique())
 
 
-def txn_out(db: Session, txn: Transaction, full: bool = True) -> dict:
-    orders = _orders_of(db, txn.txn_id)
+def txn_out(db: Session, txn: Transaction, full: bool = True, pre: dict | None = None) -> dict:
+    """`pre`: details already loaded for a whole list (today_list), so a long list costs a few queries, not ~8 per bill."""
+    if pre is None:
+        orders = _orders_of(db, txn.txn_id)
+        member = db.get(Member, txn.member_id) if txn.member_id else None
+        voucher = db.get(Voucher, txn.voucher_id) if txn.voucher_id else None
+        earned = db.execute(text("select coalesce(sum(points),0) from points_movement where txn_id=:t and type='Earn'"),
+                            {"t": txn.txn_id}).scalar()
+        s = staff_repo.get_settings(db)
+        rno = receipt_no(db, txn.txn_id)
+        staff_name = menu_repo.staff_name(db, txn.staff_id)
+    else:
+        orders = pre["orders"].get(txn.txn_id, [])
+        member = pre["members"].get(txn.member_id)
+        voucher = pre["vouchers"].get(txn.voucher_id)
+        earned = pre["earned"].get(txn.txn_id, 0)
+        s = pre["settings"]
+        rno = pre["receipt_no"].get(txn.txn_id, "")
+        staff_name = pre["staff"].get(txn.staff_id)
     table = orders[0].table if orders else None
-    member = db.get(Member, txn.member_id) if txn.member_id else None
-    voucher = db.get(Voucher, txn.voucher_id) if txn.voucher_id else None
-    earned = db.execute(text("select coalesce(sum(points),0) from points_movement where txn_id=:t and type='Earn'"),
-                        {"t": txn.txn_id}).scalar()
-    s = staff_repo.get_settings(db)
-    out = {"txn_id": txn.txn_id, "receipt_no": receipt_no(db, txn.txn_id), "receipt_token": txn.receipt_token,
+    out = {"txn_id": txn.txn_id, "receipt_no": rno, "receipt_token": txn.receipt_token,
            "paid_at": txn.paid_at.astimezone(clock.MY_TZ).isoformat(timespec="seconds"),
            "table_label": table and table.label, "method": txn.method, "method_text": METHOD_TEXT[txn.method],
            "subtotal": fmt(txn.subtotal), "discount": fmt(txn.discount), "voucher_code": voucher and voucher.code,
@@ -693,7 +711,7 @@ def txn_out(db: Session, txn: Transaction, full: bool = True) -> dict:
            "service_charge_rate": f"{s.service_charge_rate:.2f}", "sst_rate": f"{s.sst_rate:.2f}",
            "cash_tendered": fmt(txn.cash_tendered), "change": fmt(txn.cash_tendered - txn.total) if txn.cash_tendered else None,
            "status": txn.status, "refund_amount": fmt(txn.refund_amount), "reason": txn.reason,
-           "staff": menu_repo.staff_name(db, txn.staff_id),
+           "staff": staff_name,
            "member": member and {"name": member.name, "points": member.points}, "points_earned": int(earned),
            "member_joined": bool(member and member.joined_txn_id == txn.txn_id)}   # D57: joined in this payment
     if full:
@@ -727,8 +745,32 @@ def get_txn(db: Session, txn_id: int, lock: bool = False) -> Transaction:
 def today_list(db: Session) -> list[dict]:
     from datetime import time
     start = datetime.combine(clock.today(), time.min, tzinfo=clock.MY_TZ)
-    rows = db.scalars(select(Transaction).where(Transaction.paid_at >= start).order_by(Transaction.paid_at.desc()))
-    return [txn_out(db, t, full=False) for t in rows]
+    rows = list(db.scalars(select(Transaction).where(Transaction.paid_at >= start).order_by(Transaction.paid_at.desc())))
+    if not rows:
+        return []
+    # NFR-04 load test: one query per kind of detail for the whole day, instead of ~8 per bill
+    ids = [t.txn_id for t in rows]
+    voided = db.execute(text("select order_id, txn_id from voided_order where txn_id = any(:ids)"), {"ids": ids}).all()
+    back: dict[int, set] = {}
+    for r in voided:
+        back.setdefault(r.order_id, set()).add(r.txn_id)
+    orders: dict[int, list[Order]] = {}
+    q = select(Order).where(Order.txn_id.in_(ids) | Order.order_id.in_(list(back) or [-1])).order_by(Order.created_at)
+    for o in db.scalars(q).unique():
+        for t in ({o.txn_id} | back.get(o.order_id, set())) & set(ids):
+            orders.setdefault(t, []).append(o)
+    mids = {t.member_id for t in rows if t.member_id}
+    vids = {t.voucher_id for t in rows if t.voucher_id}
+    sids = {t.staff_id for t in rows if t.staff_id}
+    pre = {"orders": orders,
+           "members": {m.member_id: m for m in db.scalars(select(Member).where(Member.member_id.in_(mids)))} if mids else {},
+           "vouchers": {v.voucher_id: v for v in db.scalars(select(Voucher).where(Voucher.voucher_id.in_(vids)))} if vids else {},
+           "earned": dict(db.execute(text("""select txn_id, coalesce(sum(points),0) from points_movement
+                                             where txn_id = any(:ids) and type = 'Earn' group by txn_id"""), {"ids": ids}).all()),
+           "settings": staff_repo.get_settings(db),
+           "receipt_no": receipt_no_map(db, ids),
+           "staff": dict(db.execute(text("select staff_id, name from staff where staff_id = any(:s)"), {"s": list(sids)}).all())}
+    return [txn_out(db, t, full=False, pre=pre) for t in rows]
 
 
 # FR-PY-04 – void needs an active Owner's ID + password typed on the cashier's screen; never deletes
