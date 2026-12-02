@@ -1,0 +1,89 @@
+/* App shell only. The board draws each screen inside a fixed-size device frame (.dev-ph 360 px,
+   .dev-ct 1024 px, .dev-pc 1280 px). In the real app the frame IS the browser window, so these
+   rules only make the frames fill the window and keep bars in view while the page scrolls.
+   No new colours, sizes or components: everything visual comes from qs.css. */
+html, body, #root { margin: 0; min-height: 100%; }
+body { background: var(--mist); }
+
+.dev.app { min-height: 100vh; min-height: 100dvh; width: 100%; box-shadow: none; overflow: visible; overflow-x: clip; }
+.dev-ph.app, .dev-ct.app, .dev-tb.app, .dev-pc.app { width: 100%; }
+
+/* staff phone / counter tablet: app bar on top, tab bar and action bar at the bottom */
+.dev.app > .qs-appbar, .dev.app > .qs-chd, .dev.app > .qs-kbar { position: sticky; top: 0; z-index: 20; }
+.dev.app > .qs-bar { position: sticky; bottom: 0; z-index: 15; }
+.dev.app > .qs-tabbar { position: sticky; bottom: 0; z-index: 20; padding-bottom: max(8px, env(safe-area-inset-bottom)); }
+.dev.app > .qs-tabbar + .qs-bar, .dev.app > .qs-bar:has(+ .qs-tabbar) { bottom: 70px; }
+
+/* owner PC: the sidebar stays in view */
+.dev-pc.app > .qs-side { position: sticky; top: 0; height: 100vh; height: 100dvh; overflow-y: auto; }
+
+/* dialogs, sheets and toasts sit over the window instead of the frame */
+.dev.app .qs-overlay { position: fixed; z-index: 1050; }
+.dev.app .qs-overlay .qs-modal { max-width: 100%; max-height: calc(100vh - 32px); overflow-y: auto; }
+.dev.app .qs-overlay.qs-sheet .qs-modal { max-height: 92vh; }
+.dev.app .qs-toast { position: fixed; z-index: 1100; }
+.dev-ph.app .qs-toast { bottom: 88px; }
+.dev.app .qs-kdrop { position: fixed; }
+
+/* links and buttons drawn as <a href="#"> on the board are real buttons here */
+.dev.app button.qs-t, .dev.app button.qs-list-row { border: 0; width: 100%; text-align: left; font: inherit; }
+.dev.app .qs-list > button { border: 0; border-bottom: 1px solid var(--line); background: none; width: 100%; text-align: left; font: inherit; }
+.dev.app .qs-list > button:last-child { border-bottom: 0; }
+.dev.app .qs-search input { border: 0; outline: 0; background: transparent; flex: 1; min-width: 0; font: inherit; color: var(--ink); }
+
+/* Print QR: the browser prints only the QR cards */
+@media print {
+  body * { visibility: hidden; }
+  .qs-printme, .qs-printme * { visibility: visible; }
+  .qs-printme { position: absolute; left: 0; top: 0; width: 100%; }
+}
+
+/* photos fade in when they arrive (rule 8) */
+.dev.app img.qs-img { width: 100%; height: 100%; object-fit: cover; display: block; opacity: 0; transition: opacity .3s; }
+.dev.app img.qs-img.ok { opacity: 1; }
+
+/* ---------- accessibility (WCAG 2.2 AA) – behaviour only, no new colours ---------- */
+/* dish name is a real button (the card itself holds the Add / stepper buttons); looks like the old text */
+.qs-dish .qs-dish-open { all: unset; cursor: pointer; font: inherit; color: inherit; text-align: left; overflow-wrap: anywhere; display: inline-block; padding-block: 2px; min-height: 24px; box-sizing: border-box; } /* WCAG 2.5.8: ≥ 24 px target */
+.qs-dish .qs-dish-open:focus-visible { outline: 3px solid var(--p600); outline-offset: 2px; border-radius: 4px; }
+/* WCAG 2.4.7: the search box hides its input outline, so show focus on the box */
+.qs-search:focus-within { box-shadow: 0 0 0 3px var(--p600); }
+.qs-search input[type=search]::-webkit-search-cancel-button { cursor: pointer; }
+/* tabs are buttons now: keep the board's underline-tab look */
+.qs-tabs .nav-link { background: none; border-top: 0; border-left: 0; border-right: 0; }
+.qs-tabs .nav-link:focus-visible { outline: 3px solid var(--p600); outline-offset: 2px; }
+/* WCAG 1.4.10 reflow: a long note without spaces must wrap, not push "Edit" off a 320–390 px screen */
+.qs-note span { min-width: 0; overflow-wrap: anywhere; }
+
+/* ---------- payment gateway and device records (docs/handoff-frontend-payment.md) ---------- */
+/* payment reference to show the cashier: large, monospace, wraps on a narrow phone; colours from qs.css */
+.qs-refbox { background: #fff; border: 1px dashed var(--line2); border-radius: var(--rm); padding: 12px 16px; text-align: center; }
+.qs-refbox-v { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.75rem; font-weight: 700; letter-spacing: .06em; color: var(--ink); overflow-wrap: anywhere; }
+/* "My records" rows: whole row is the link; ≥ 44 px target, visible focus */
+.qs-rec { display: flex; align-items: center; gap: 12px; padding: 12px 16px; min-height: 56px; color: inherit; text-decoration: none; border-bottom: 1px solid var(--line); }
+.qs-rec:last-child { border-bottom: 0; }
+.qs-rec:focus-visible { outline: 3px solid var(--p600); outline-offset: -3px; border-radius: var(--rs); }
+.qs-rec .qs-rec-m { min-width: 0; flex: 1 1 auto; }
+
+/* #37: the category chips stay under the finger while scrolling the menu */
+.qs-chips.qs-chips-stick { position: sticky; top: var(--chd-h, 0px); z-index: 5; background: var(--mist); padding-top: 8px; padding-bottom: 8px; margin-top: -8px; }
+
+/* #32: counter tablet with the tab bar: the side panel beside the table grid stops above it */
+.dev-ct.app .qs-ctbody > aside { max-height: calc(100vh - 56px - 78px); max-height: calc(100dvh - 56px - 78px); }
+.dev-ct.app > .qs-tabbar a { flex: 0 1 140px; }
+.dev-ct.app > .qs-tabbar { justify-content: center; }
+
+/* #52: on the counter tablet the photo square fits above the Use this photo / Retake bar, so it can be dragged */
+.dev-ct.app .qs-photo-check { width: min(100%, calc(100vh - 56px - 290px)); width: min(100%, calc(100dvh - 56px - 290px)); align-self: center; }
+
+/* #54: long search text in an empty state wraps inside its card */
+.qs-wrap, .qs-emp, .qs-emp * { overflow-wrap: anywhere; }
+.qs-emp > div { max-width: 100%; }
+
+/* #63: a page's head actions on the phone and the counter tablet, kept in view under the sticky app bar */
+.dev.app > .qs-headrow { position: sticky; top: 56px; z-index: 19; display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px;
+  padding: 8px 16px; background: #fff; box-shadow: 0 1px 0 var(--line); }
+.dev.app > .qs-headrow .btn { flex: 0 1 auto; }
+
+/* #64: a failure toast (warning icon, role="alert") is red, not the dark success toast */
+.qs-toast.err { background: var(--r800); }
