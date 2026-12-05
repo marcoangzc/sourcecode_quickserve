@@ -1,5 +1,6 @@
 """Module 5 – Transactions, refunds and the daily sales report (Ang Zi Chen). FR-PY-02, FR-PY-03.
 Sums are done in SQL so the report returns within 5 s (NFR-03). Voided rows are never hidden."""
+from calendar import monthrange
 from datetime import date, timedelta
 from decimal import Decimal
 
@@ -145,5 +146,185 @@ def daily_sales(db: Session, frm: date | None, to: date | None, method: str | No
             "best_sellers": [{"name": b["name"], "sold": int(b["sold"]), "revenue": fmt(b["revenue"])} for b in best],
             "voids_and_refunds": [{"receipt_no": nos[v["txn_id"]], "status": v["status"], "amount": fmt(v["total"] if v["status"] == "Voided" else v["refund_amount"]),
                                    "reason": v["reason"]} for v in voided]}
+
+
+def _shift_month(year: int, month: int, delta: int) -> tuple[int, int]:
+    total = year * 12 + (month - 1) + delta
+    return total // 12, total % 12 + 1
+
+
+def _period_bounds(mode: str, offset: int) -> dict:
+    today = clock.today()
+    if mode == "day":
+        d = today + timedelta(days=offset)
+        prev = d - timedelta(days=1)
+        header_range = d.strftime("%a, %d %b %Y").replace(" 0", " ")
+        suffix = " · Today" if offset == 0 else (" · Yesterday" if offset == -1 else "")
+        return {
+            "frm": d, "to": d, "prev_frm": prev, "prev_to": prev,
+            "header_range": header_range,
+            "nav_label": f"{header_range}{suffix}",
+            "chart_title": f"Sales trend · Hourly ({header_range})",
+            "chart_subtitle": "Y-axis: Sales (RM) · X-axis: Hour of day",
+            "breakdown_title": "Hourly sales",
+            "breakdown_col": "Hour",
+        }
+    if mode == "month":
+        y, m = _shift_month(today.year, today.month, offset)
+        last_day = monthrange(y, m)[1]
+        frm, to = date(y, m, 1), date(y, m, last_day)
+        py, pm = _shift_month(y, m, -1)
+        prev_frm, prev_to = date(py, pm, 1), date(py, pm, monthrange(py, pm)[1])
+        mon_short = frm.strftime("%b")
+        mon_long = frm.strftime("%B")
+        return {
+            "frm": frm, "to": to, "prev_frm": prev_frm, "prev_to": prev_to,
+            "header_range": f"1 {mon_short} to {last_day} {mon_short} {y}",
+            "nav_label": f"{mon_short} {y}",
+            "chart_title": f"Sales trend · Daily ({mon_long} {y})",
+            "chart_subtitle": f"Y-axis: Sales (RM) · X-axis: Day of {mon_long}",
+            "breakdown_title": "Daily sales",
+            "breakdown_col": "Date",
+        }
+    if mode == "year":
+        y = today.year + offset
+        frm, to = date(y, 1, 1), date(y, 12, 31)
+        prev_frm, prev_to = date(y - 1, 1, 1), date(y - 1, 12, 31)
+        return {
+            "frm": frm, "to": to, "prev_frm": prev_frm, "prev_to": prev_to,
+            "header_range": f"1 Jan to 31 Dec {y}",
+            "nav_label": f"Year {y}",
+            "chart_title": f"Sales trend · Monthly ({y})",
+            "chart_subtitle": "Y-axis: Sales (RM) · X-axis: Month (Jan – Dec)",
+            "breakdown_title": "Monthly sales",
+            "breakdown_col": "Month",
+        }
+    # default: week (7-day rolling window ending today + offset*7)
+    to = today + timedelta(days=offset * 7)
+    frm = to - timedelta(days=6)
+    prev_to = frm - timedelta(days=1)
+    prev_frm = prev_to - timedelta(days=6)
+    s_lbl = f"{frm.day} {frm.strftime('%b')}"
+    e_lbl = f"{to.day} {to.strftime('%b')}"
+    header_range = f"{s_lbl} to {e_lbl} {to.year}"
+    nav_label = f"Last 7 days · {s_lbl} to {e_lbl}" if offset == 0 else header_range
+    return {
+        "frm": frm, "to": to, "prev_frm": prev_frm, "prev_to": prev_to,
+        "header_range": header_range,
+        "nav_label": nav_label,
+        "chart_title": "Sales trend · Daily (Last 7 days)" if offset == 0 else f"Sales trend · Daily ({s_lbl} – {e_lbl})",
+        "chart_subtitle": f"Y-axis: Sales (RM) · X-axis: Day ({s_lbl} – {e_lbl})" if offset == 0 else "Y-axis: Sales (RM) · X-axis: Day",
+        "breakdown_title": "Daily sales",
+        "breakdown_col": "Date",
+    }
+
+
+def analytics(db: Session, mode: str = "week", offset: int = 0, method: str | None = None) -> dict:
+    if mode not in ("day", "week", "month", "year"):
+        raise ValidationFailed({"mode": "Unsupported report mode."})
+    meta = _period_bounds(mode, offset)
+    p = {"f": meta["frm"], "t": meta["to"], "m": method or ""}
+    where = f"{DAY} between :f and :t and (:m = '' or t.method = :m)"
+
+    tot = db.execute(text(f"""
+        select count(*) filter (where t.status <> 'Voided') as bills,
+               coalesce(sum(t.total - t.refund_amount) filter (where t.status <> 'Voided'), 0) as revenue,
+               count(*) filter (where t.status = 'Voided') as voids,
+               coalesce(sum(t.total) filter (where t.status = 'Voided'), 0) as void_amount,
+               count(*) filter (where t.refund_amount > 0) as refunds,
+               coalesce(sum(t.refund_amount), 0) as refund_amount
+          from transaction t where {where}"""), p).mappings().one()
+
+    prev_rev = Decimal(db.execute(text(f"""
+        select coalesce(sum(t.total - t.refund_amount), 0)
+          from transaction t
+         where {DAY} between :pf and :pt and (:m = '' or t.method = :m) and t.status <> 'Voided'"""),
+        {"pf": meta["prev_frm"], "pt": meta["prev_to"], "m": method or ""}).scalar() or 0)
+
+    revenue = Decimal(tot["revenue"])
+    delta_pct = float(((revenue - prev_rev) / prev_rev * 100).quantize(Decimal("0.1"))) if prev_rev > 0 else None
+
+    # Build time series
+    if mode == "day":
+        rows = db.execute(text(f"""
+            select extract(hour from (t.paid_at at time zone 'Asia/Kuala_Lumpur'))::int as k,
+                   count(*) as bills, sum(t.total - t.refund_amount) as revenue
+              from transaction t where {where} and t.status <> 'Voided' group by 1 order by 1"""), p).mappings().all()
+        by_k = {int(r["k"]): r for r in rows}
+        series = [{"hour": h, "label": f"{h:02d}:00",
+                   "bills": int(by_k[h]["bills"]) if h in by_k else 0,
+                   "revenue": fmt(by_k[h]["revenue"] if h in by_k else 0)} for h in range(24)]
+    elif mode == "year":
+        rows = db.execute(text(f"""
+            select extract(month from (t.paid_at at time zone 'Asia/Kuala_Lumpur'))::int as k,
+                   count(*) as bills, sum(t.total - t.refund_amount) as revenue
+              from transaction t where {where} and t.status <> 'Voided' group by 1 order by 1"""), p).mappings().all()
+        by_k = {int(r["k"]): r for r in rows}
+        series = [{"month": m, "label": date(2026, m, 1).strftime("%b"),
+                   "bills": int(by_k[m]["bills"]) if m in by_k else 0,
+                   "revenue": fmt(by_k[m]["revenue"] if m in by_k else 0)} for m in range(1, 13)]
+    else:
+        rows = db.execute(text(f"""
+            select {DAY} as d, count(*) as bills, sum(t.total - t.refund_amount) as revenue
+              from transaction t where {where} and t.status <> 'Voided' group by 1 order by 1"""), p).mappings().all()
+        by_d = {r["d"]: r for r in rows}
+        series = []
+        d = meta["frm"]
+        while d <= meta["to"]:
+            r = by_d.get(d)
+            lbl = f"{d.day} {d.strftime('%b')}" if mode == "month" else f"{d.strftime('%a')} {d.day} {d.strftime('%b')}"
+            series.append({"date": d.isoformat(), "label": lbl,
+                           "bills": int(r["bills"]) if r else 0,
+                           "revenue": fmt(r["revenue"] if r else 0)})
+            d += timedelta(days=1)
+
+    peak = max((Decimal(x["revenue"]) for x in series), default=Decimal(0)) or Decimal(1)
+    for x in series:
+        x["pct"] = int(Decimal(x["revenue"]) / peak * 100)
+
+    # Full payment method breakdown for the period (unfiltered by method so table shows all shares)
+    all_methods = db.execute(text(f"""
+        select t.method, count(*) as bills, sum(t.total - t.refund_amount) as revenue
+          from transaction t
+         where {DAY} between :f and :t and t.status <> 'Voided'
+         group by 1"""), {"f": meta["frm"], "t": meta["to"]}).mappings().all()
+    mrow = {m["method"]: m for m in all_methods}
+    unfiltered_rev = sum((Decimal(m["revenue"]) for m in all_methods), Decimal(0))
+
+    best = db.execute(text(f"""
+        select m.name, sum(oi.quantity) as sold, sum(oi.quantity * oi.unit_price) as revenue
+          from order_item oi join orders o on o.order_id = oi.order_id join transaction t on t.txn_id = o.txn_id
+          join menu_item m on m.item_id = oi.item_id
+         where {where} and t.status <> 'Voided' and not oi.is_reward
+         group by m.name order by sold desc, m.name limit 6"""), p).mappings().all()
+
+    return {
+        "mode": mode,
+        "offset": offset,
+        "from": meta["frm"].isoformat(),
+        "to": meta["to"].isoformat(),
+        "header_range": meta["header_range"],
+        "nav_label": meta["nav_label"],
+        "chart_title": meta["chart_title"],
+        "chart_subtitle": meta["chart_subtitle"],
+        "breakdown_title": meta["breakdown_title"],
+        "breakdown_col": meta["breakdown_col"],
+        "revenue": fmt(revenue),
+        "bills": int(tot["bills"]),
+        "average": fmt(revenue / tot["bills"]) if tot["bills"] else "0.00",
+        "delta_pct": delta_pct,
+        "voids": int(tot["voids"]),
+        "refunds": int(tot["refunds"]),
+        "voids_refunds_amount": fmt(Decimal(tot["void_amount"]) + Decimal(tot["refund_amount"])),
+        "series": series,
+        "methods": [{
+            "key": k,
+            "method": METHOD_TEXT[k],
+            "bills": int(mrow[k]["bills"]) if k in mrow else 0,
+            "revenue": fmt(mrow[k]["revenue"] if k in mrow else 0),
+            "share": round(float(Decimal(mrow[k]["revenue"]) / unfiltered_rev * 100), 1) if k in mrow and unfiltered_rev else 0.0,
+        } for k in ("Card", "EWallet", "OnlineBanking", "Cash")],
+        "best_sellers": [{"name": b["name"], "sold": int(b["sold"]), "revenue": fmt(b["revenue"])} for b in best],
+    }
 
 
