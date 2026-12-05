@@ -31,3 +31,9 @@ def refund(txn_id: int, body: rs.RefundIn, db: Session = Depends(get_db), me: St
 def daily_sales(frm: date | None = Query(None, alias="from"), to: date | None = None, method: str | None = None,
                 db: Session = Depends(get_db)):
     return rs.daily_sales(db, frm, to, method)
+
+
+@router.get("/api/reports/analytics", dependencies=[Depends(owner)])
+def analytics(mode: str = Query("week"), offset: int = Query(0), method: str | None = None,
+              db: Session = Depends(get_db)):
+    return rs.analytics(db, mode, offset, method)
