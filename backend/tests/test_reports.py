@@ -51,3 +51,17 @@ def test_empty_range(client, db, cashier, owner):
     pay(client, db, cashier, CASE_21_50, "T9")
     r = client.get("/api/reports/daily-sales", headers=owner, params={"from": "2026-06-01", "to": "2026-06-07"}).json()
     assert r == {"empty": True, "from": "2026-06-01", "to": "2026-06-07", "first_sale": "2026-11-19"}
+
+
+def test_daily_sales_chart_grouping(client, db, cashier, owner):
+    """The chart groups by hour for one day, by day up to 62 days, and by month for longer ranges."""
+    pay(client, db, cashier, CASE_35_40, "T3")                        # paid 19 Nov 12:00, cash 41.30
+    get = lambda f, t: client.get("/api/reports/daily-sales", headers=owner, params={"from": f, "to": t}).json()["chart"]
+    day = get("2026-11-19", "2026-11-19")
+    assert day["group"] == "hour" and len(day["points"]) == 24
+    assert day["points"][12] == {"label": "12:00", "bills": 1, "revenue": "41.30"}
+    week = get("2026-11-13", "2026-11-19")
+    assert week["group"] == "day" and len(week["points"]) == 7 and week["points"][-1]["label"] == "19 Nov"
+    year = get("2026-01-01", "2026-12-31")
+    assert year["group"] == "month" and len(year["points"]) == 12
+    assert year["points"][10] == {"label": "Nov 2026", "bills": 1, "revenue": "41.30"}

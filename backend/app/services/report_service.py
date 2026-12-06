@@ -134,11 +134,12 @@ def daily_sales(db: Session, frm: date | None, to: date | None, method: str | No
     for x in day_rows:
         x["pct"] = int(Decimal(x["revenue"]) / peak * 100)
     mrow = {m["method"]: m for m in methods}
+    chart = _chart(db, frm, to, where, p, day_rows)
     nos = payment_service.receipt_no_map(db, [v["txn_id"] for v in voided])
     return {"empty": False, "from": frm.isoformat(), "to": to.isoformat(),
             "revenue": fmt(revenue), "bills": tot["bills"], "average": fmt(revenue / tot["bills"]) if tot["bills"] else "0.00",
             "voids": tot["voids"], "refunds": tot["refunds"], "voids_refunds_amount": fmt(Decimal(tot["void_amount"]) + Decimal(tot["refund_amount"])),
-            "days": day_rows,
+            "days": day_rows, "chart": chart,
             "methods": [{"method": METHOD_TEXT[k], "bills": mrow[k]["bills"] if k in mrow else 0,
                          "revenue": fmt(mrow[k]["revenue"] if k in mrow else 0),
                          "share": f"{(Decimal(mrow[k]['revenue']) / revenue * 100):.1f}%" if k in mrow and revenue else "0.0%"} for k in ("Card", "EWallet", "OnlineBanking", "Cash")],
@@ -147,3 +148,33 @@ def daily_sales(db: Session, frm: date | None, to: date | None, method: str | No
                                    "reason": v["reason"]} for v in voided]}
 
 
+MONTHLY_AFTER_DAYS = 62                             # longer ranges are charted by month, not by day
+
+
+def _chart(db: Session, frm: date, to: date, where: str, p: dict, day_rows: list) -> dict:
+    """Points for the sales chart on the Reports page. The grouping follows the chosen range:
+    one day -> by hour, up to 62 days -> by day (reuses day_rows), longer -> by month."""
+    if frm == to:
+        rows = db.execute(text(f"""
+            select extract(hour from (t.paid_at at time zone 'Asia/Kuala_Lumpur'))::int as k,
+                   count(*) as bills, sum(t.total - t.refund_amount) as revenue
+              from transaction t where {where} and t.status <> 'Voided' group by 1"""), p).mappings().all()
+        got = {r["k"]: r for r in rows}
+        points = [{"label": f"{h:02d}:00", "bills": got[h]["bills"] if h in got else 0,
+                   "revenue": fmt(got[h]["revenue"] if h in got else 0)} for h in range(24)]
+        return {"group": "hour", "points": points}
+    if (to - frm).days < MONTHLY_AFTER_DAYS:
+        points = [{"label": date.fromisoformat(d["date"]).strftime("%d %b").lstrip("0"), "bills": d["bills"],
+                   "revenue": d["revenue"]} for d in day_rows]
+        return {"group": "day", "points": points}
+    rows = db.execute(text(f"""
+        select date_trunc('month', {DAY})::date as k, count(*) as bills, sum(t.total - t.refund_amount) as revenue
+          from transaction t where {where} and t.status <> 'Voided' group by 1"""), p).mappings().all()
+    got = {r["k"]: r for r in rows}
+    points, m = [], frm.replace(day=1)
+    while m <= to:                                  # every month of the range, even with no sales
+        r = got.get(m)
+        points.append({"label": m.strftime("%b %Y"), "bills": r["bills"] if r else 0,
+                       "revenue": fmt(r["revenue"] if r else 0)})
+        m = (m + timedelta(days=32)).replace(day=1)
+    return {"group": "month", "points": points}
