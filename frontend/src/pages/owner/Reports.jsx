@@ -1,6 +1,6 @@
 // Board: owner → reports (Daily sales, History, Refund, Refund too large, Refunded record,
 // Empty date range). FR-PY-02, FR-PY-03. Voids and refunds are never hidden.
-import { useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { get, post } from '../../api/client'
 import { Alert, Badge, Btn, Emp, Field, I, Modal, Tbl, Tile, rm } from '../../components/lib'
@@ -21,23 +21,30 @@ const span = (f, t) => {
   return `${dd(f, { day: 'numeric', month: 'short' })} to ${dd(t, { day: 'numeric', month: 'short', year: 'numeric' })}`
 }
 
-function presets() {
+// forReports: the Reports page swaps "Last 30 days" for "This month" and "This year", so the
+// chart can be read by day, week, month or year. Transactions keeps the original list.
+function presets(forReports = false) {
   const now = new Date()
   const t = iso(now)
   const y = iso(addDays(now, -1))
   const w = iso(addDays(now, -6))
   const m = iso(addDays(now, -29))
+  const ms = `${t.slice(0, 8)}01`                   // 1st of this month
+  const ys = `${t.slice(0, 4)}-01-01`               // 1 January this year
   return [
     { value: 'today', label: `Today · ${span(t, t)}`, from: t, to: t },
     { value: 'yesterday', label: `Yesterday · ${span(y, y)}`, from: y, to: y },
     { value: 'week', label: `Last 7 days · ${span(w, t)}`, from: w, to: t },
-    { value: 'month', label: `Last 30 days · ${span(m, t)}`, from: m, to: t },
+    ...(forReports
+      ? [{ value: 'thismonth', label: `This month · ${span(ms, t)}`, from: ms, to: t },
+          { value: 'thisyear', label: `This year · ${span(ys, t)}`, from: ys, to: t }]
+      : [{ value: 'month', label: `Last 30 days · ${span(m, t)}`, from: m, to: t }]),
     { value: 'custom', label: 'Custom' },
   ]
 }
 
-function useRange(initial) {
-  const opts = presets()
+function useRange(initial, forReports = false) {
+  const opts = presets(forReports)
   const [which, setWhich] = useState(initial)
   const [custom, setCustom] = useState({ from: opts[0].from, to: opts[0].to })
   const o = opts.find((x) => x.value === which)
@@ -73,12 +80,55 @@ function download(name, rows) {
   a.click()
 }
 
+// Chart.js is loaded only when the Reports page draws a chart, so other pages (and the customer's
+// phone) do not download it.
+const loadChart = () => import('chart.js').then(({ Chart, BarController, BarElement, LineController, LineElement, PointElement, CategoryScale, LinearScale, Tooltip, Filler }) => {
+  Chart.register(BarController, BarElement, LineController, LineElement, PointElement, CategoryScale, LinearScale, Tooltip, Filler)
+  return Chart
+})
+
+const GROUP_TEXT = { hour: 'by hour', day: 'by day', month: 'by month' }
+
+// Sales chart. The server picks the grouping from the chosen range: one day → by hour,
+// up to 62 days → by day, longer → by month (report_service._chart).
+function SalesChart({ chart }) {
+  const [type, setType] = useState('bar')
+  const canvas = useRef(null)
+  useEffect(() => {
+    let c = null
+    let gone = false
+    loadChart().then((Chart) => {
+      if (gone || !canvas.current) return
+      const pts = chart.points
+      c = new Chart(canvas.current, {
+        type,
+        data: { labels: pts.map((p) => p.label),
+          datasets: [{ label: 'Sales (RM)', data: pts.map((p) => Number(p.revenue)), backgroundColor: type === 'bar' ? '#0d6efd' : 'rgba(13,110,253,.12)',
+            borderColor: '#0d6efd', borderWidth: type === 'bar' ? 0 : 2, borderRadius: 6, fill: type === 'line', tension: 0.3, maxBarThickness: 36 }] },
+        options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false },
+          plugins: { tooltip: { displayColors: false, callbacks: { label: (x) => [`Revenue: ${rm(pts[x.dataIndex].revenue)}`, `Bills: ${pts[x.dataIndex].bills}`] } } },
+          scales: { x: { grid: { display: false }, ticks: { autoSkip: true, maxRotation: 0 } }, y: { beginAtZero: true, ticks: { callback: (v) => `RM${v}` } } } },
+      })
+    })
+    return () => { gone = true; if (c) c.destroy() }
+  }, [chart, type])
+  return (
+    <div className="card p-3">
+      <div className="d-flex align-items-center gap-2 mb-2">
+        <h2 className="fs-6 mb-0 flex-grow-1">Sales {GROUP_TEXT[chart.group]}</h2>
+        {['bar', 'line'].map((t) => <button key={t} type="button" className={`qs-chip${type === t ? ' on' : ''}`} aria-pressed={type === t} onClick={() => setType(t)}>{t === 'bar' ? 'Bar' : 'Line'}</button>)}
+      </div>
+      <div style={{ position: 'relative', height: 260 }}><canvas ref={canvas} aria-label={`Sales ${GROUP_TEXT[chart.group]}`} role="img" /></div>
+    </div>
+  )
+}
+
 function Stat({ icon, tone, label, value, sub }) {
   return <div className="qs-stat"><Tile icon={icon} tone={tone} size="lg" /><div className="min-w-0"><span>{label}</span><b>{value}</b><span>{sub}</span></div></div>
 }
 
 export function DailySales() {
-  const r = useRange('week')
+  const r = useRange('week', true)
   const [method, setMethod] = useState('')
   const { data, error, reload } = useLoad(() => (r.range.from && r.range.to ? get('/api/reports/daily-sales', { from: r.range.from, to: r.range.to, method }) : Promise.resolve(null)), [r.range.from, r.range.to, method])
   const exp = () => data && !data.empty && download(`daily-sales-${data.from}-${data.to}.csv`, [['Date', 'Bills', 'Revenue'], ...data.days.map((d) => [d.date, d.bills, d.revenue])])
@@ -95,6 +145,7 @@ export function DailySales() {
           <Stat icon="wallet2" label="Revenue" value={rm(data.revenue)} sub={plural(data.bills, 'paid bill', 'paid bills')} />
           <Stat icon="receipt" label="Average bill" value={rm(data.average)} sub="After vouchers, with service charge and SST" />
           <Stat icon="slash-circle" tone="gray" label="Voids and refunds" value={rm(data.voids_refunds_amount)} sub={`${plural(data.voids, 'void', 'voids')}, ${plural(data.refunds, 'refund', 'refunds')}`} /></div>
+        <SalesChart chart={data.chart} />
         <div className="d-flex gap-3 align-items-start">
           <div className="flex-fill"><h2 className="fs-6 mb-2">Daily sales</h2>
             <Tbl heads={['Date', { h: 'Bills', ...R }, 'Revenue']} rows={data.days.map((d) => [dd(d.date, { weekday: 'short', day: 'numeric', month: 'short' }), d.bills,
