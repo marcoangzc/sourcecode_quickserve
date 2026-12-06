@@ -145,7 +145,7 @@ export function DailySales() {
           <Stat icon="wallet2" label="Revenue" value={rm(data.revenue)} sub={plural(data.bills, 'paid bill', 'paid bills')} />
           <Stat icon="receipt" label="Average bill" value={rm(data.average)} sub="After vouchers, with service charge and SST" />
           <Stat icon="slash-circle" tone="gray" label="Voids and refunds" value={rm(data.voids_refunds_amount)} sub={`${plural(data.voids, 'void', 'voids')}, ${plural(data.refunds, 'refund', 'refunds')}`} /></div>
-        <SalesChart chart={data.chart} />
+        {data.chart && <SalesChart chart={data.chart} />}
         <div className="d-flex gap-3 align-items-start">
           <div className="flex-fill"><h2 className="fs-6 mb-2">Daily sales</h2>
             <Tbl heads={['Date', { h: 'Bills', ...R }, 'Revenue']} rows={data.days.map((d) => [dd(d.date, { weekday: 'short', day: 'numeric', month: 'short' }), d.bills,

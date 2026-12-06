@@ -1,0 +1,89 @@
+{
+ "mode": "readonly",
+ "first_request_s": 2.18,
+ "minutes": 3.0,
+ "phones": 30,
+ "staff": 10,
+ "requests": 2337,
+ "errors": {},
+ "error_count": 0,
+ "endpoints": {
+  "GET /api/alerts/low-stock": {
+   "n": 181,
+   "p50": 0.529,
+   "p95": 0.986,
+   "p99": 1.295,
+   "max": 1.393
+  },
+  "GET /api/home/summary": {
+   "n": 22,
+   "p50": 1.357,
+   "p95": 1.468,
+   "p99": 1.863,
+   "max": 1.863
+  },
+  "GET /api/kitchen/orders": {
+   "n": 60,
+   "p50": 0.56,
+   "p95": 1.25,
+   "p99": 1.354,
+   "max": 1.354
+  },
+  "GET /api/orders": {
+   "n": 261,
+   "p50": 0.935,
+   "p95": 1.583,
+   "p99": 2.276,
+   "max": 3.925
+  },
+  "GET /api/public/menu": {
+   "n": 74,
+   "p50": 0.83,
+   "p95": 1.278,
+   "p99": 1.932,
+   "max": 1.932
+  },
+  "GET /api/public/service-requests": {
+   "n": 810,
+   "p50": 0.58,
+   "p95": 1.257,
+   "p99": 1.724,
+   "max": 2.1
+  },
+  "GET /api/public/table-orders": {
+   "n": 810,
+   "p50": 0.749,
+   "p95": 1.729,
+   "p99": 4.756,
+   "max": 5.987
+  },
+  "GET /api/queue": {
+   "n": 24,
+   "p50": 0.738,
+   "p95": 1.0,
+   "p99": 1.828,
+   "max": 1.828
+  },
+  "GET /api/tables/status": {
+   "n": 71,
+   "p50": 0.721,
+   "p95": 1.164,
+   "p99": 1.622,
+   "max": 1.622
+  },
+  "GET /api/transactions/today": {
+   "n": 24,
+   "p50": 0.534,
+   "p95": 0.837,
+   "p99": 1.047,
+   "max": 1.047
+  }
+ },
+ "all": {
+  "n": 2337,
+  "p50": 0.721,
+  "p95": 1.41,
+  "p99": 3.913,
+  "max": 5.987
+ }
+}
